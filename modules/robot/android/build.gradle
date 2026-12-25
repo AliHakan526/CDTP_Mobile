@@ -1,0 +1,13 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+group = 'tr.robot'
+version = '1.0.0'
+android { namespace 'tr.robot' }
+dependencies {
+  implementation 'org.opencv:opencv:4.11.0'
+  ['camera-camera2','camera-lifecycle','camera-view','camera-video'].each {
+    implementation "androidx.camera:$it:1.5.1"
+  }
+}
