@@ -1,45 +1,119 @@
-import React, { useState } from "react";
+import { requireNativeViewManager } from "expo-modules-core";
+import { useEffect, useState } from "react";
 import {
-  View,
-  Text,
   Platform,
   StyleSheet,
+  Text,
+  View,
   type GestureResponderEvent,
 } from "react-native";
-import { requireNativeViewManager } from "expo-modules-core";
+import Animated, {
+  ZoomIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import type { Box } from "./engine";
-import { expoGo } from "./runtime";
 import { GoCamera } from "./GoCamera";
+import type { Track, View as Lens } from "./markers";
+import { expoGo } from "./runtime";
+import { color, font } from "./theme";
+import { Pulse } from "./ui";
+
 const Preview =
   !expoGo && (Platform.OS === "android" || Platform.OS === "ios")
     ? requireNativeViewManager<{
         style: object;
-        regions: string;
         record: string;
-        onFrame: (e: { nativeEvent: { tracks: Box[]; key: string } }) => void;
+        onFrame: (e: {
+          nativeEvent: { markers?: number[][]; focal?: number };
+        }) => void;
         onIssue: (e: { nativeEvent: { message: string } }) => void;
       }>("RobotCamera")
     : null;
-export const labels = ["Robot", "Kutu", "Hedef", "İstasyon"];
-const colors = ["#44f5bd", "#ffe388", "#82cbff", "#ff995b"];
+/** Marker detection exists only in the iOS module. */
+export const tracks = !!Preview && Platform.OS === "ios";
+export const zoneLabels = ["Hedef", "İstasyon"];
+
+const pad = 9,
+  arm = 20;
+const corners = [
+  { left: 0, top: 0, borderLeftWidth: 4, borderTopWidth: 4 },
+  { right: 0, top: 0, borderRightWidth: 4, borderTopWidth: 4 },
+  { right: 0, bottom: 0, borderRightWidth: 4, borderBottomWidth: 4 },
+  { left: 0, bottom: 0, borderLeftWidth: 4, borderBottomWidth: 4 },
+];
+/** Corner frame that glides between detections and snaps on when one appears. */
+function Lock({ box, tint }: { box: number[]; tint: string }) {
+  const [x, y, w, h] = box;
+  const at = useSharedValue(box);
+  useEffect(() => {
+    at.set(withTiming([x, y, w, h], { duration: 90 }));
+  }, [at, x, y, w, h]);
+  const motion = useAnimatedStyle(() => {
+    const [left, top, width, height] = at.get();
+    return {
+      left: left - pad,
+      top: top - pad,
+      width: width + 2 * pad,
+      height: height + 2 * pad,
+    };
+  });
+  return (
+    <Animated.View style={[{ position: "absolute" }, motion]}>
+      <Animated.View
+        entering={ZoomIn.springify()
+          .damping(13)
+          .stiffness(210)
+          .withInitialValues({ transform: [{ scale: 1.35 }] })}
+        style={StyleSheet.absoluteFill}
+      >
+        {corners.map((edge, i) => (
+          <View
+            key={i}
+            style={[
+              {
+                position: "absolute",
+                width: arm,
+                height: arm,
+                borderColor: tint,
+              },
+              edge,
+            ]}
+          />
+        ))}
+      </Animated.View>
+    </Animated.View>
+  );
+}
+
 export function Camera({
   zones,
-  tracks,
+  found,
+  state,
+  searching,
   record,
   choice,
   onSelect,
-  onFrame,
+  onDraw,
+  onMarkers,
   onIssue,
-  tall,
+  height,
 }: {
   zones: (Box | null)[];
-  tracks: Box[];
+  found: (Track | undefined)[];
+  /** Tracking state in words. */
+  state: string;
+  searching: boolean;
   record: string;
+  /** Zone being drawn: 2 target, 3 station, 0 none. */
   choice: number;
   onSelect: (box: Box) => void;
-  onFrame: (tracks: Box[]) => void;
+  /** Drawing has begun or ended, so the page must not scroll meanwhile. */
+  onDraw: (active: boolean) => void;
+  onMarkers: (markers: number[][], lens: Lens) => void;
   onIssue: (s: string) => void;
-  tall: boolean;
+  height: number;
 }) {
   const [size, setSize] = useState([1, 1]),
     [drag, setDrag] = useState<Box>();
@@ -47,20 +121,20 @@ export function Camera({
     [e.nativeEvent.locationX / size[0], e.nativeEvent.locationY / size[1]].map(
       (n) => Math.min(1, Math.max(0, n)),
     );
-  const key = JSON.stringify(zones.slice(0, 2));
   const box = (a: Box) => [
     Math.min(a[0], a[2]),
     Math.min(a[1], a[3]),
     Math.abs(a[2] - a[0]),
     Math.abs(a[3] - a[1]),
   ];
+  const pixels = (b: Box) => b.map((n, i) => n * size[i % 2]);
   return (
     <View
       style={{
-        height: tall ? 390 : 288,
-        backgroundColor: "#112039",
+        height,
+        backgroundColor: color.forest,
         overflow: "hidden",
-        borderRadius: 14,
+        borderRadius: 32,
       }}
       onLayout={({ nativeEvent: { layout } }) =>
         setSize([layout.width, layout.height])
@@ -70,22 +144,29 @@ export function Camera({
       {Preview && (
         <Preview
           style={StyleSheet.absoluteFill}
-          regions={key}
           record={record}
-          onFrame={(e) => {
-            if (e.nativeEvent.key === key) onFrame(e.nativeEvent.tracks);
+          onFrame={({ nativeEvent: { markers, focal } }) => {
+            if (markers)
+              onMarkers(markers, {
+                aspect: size[0] / size[1],
+                focal: focal ?? 0,
+              });
           }}
           onIssue={(e) => onIssue(e.nativeEvent.message)}
         />
       )}
       <View
         style={StyleSheet.absoluteFill}
-        onStartShouldSetResponder={() => !expoGo && !record}
+        onTouchStart={() => choice && !record && onDraw(true)}
+        onTouchEnd={() => onDraw(false)}
+        onTouchCancel={() => onDraw(false)}
+        onStartShouldSetResponder={() => !!choice && !record}
         onResponderGrant={(e) => setDrag([...point(e), ...point(e)])}
         onResponderMove={(e) =>
           drag && setDrag([...drag.slice(0, 2), ...point(e)])
         }
         onResponderTerminationRequest={() => false}
+        onResponderTerminate={() => setDrag(undefined)}
         onResponderRelease={(e) => {
           if (drag) {
             const b = box([...drag.slice(0, 2), ...point(e)]);
@@ -94,36 +175,73 @@ export function Camera({
           setDrag(undefined);
         }}
       >
-        {labels.map((label, i) => {
-          const b =
-            drag && i === choice ? box(drag) : i < 2 ? tracks[i] : zones[i];
-          return b?.length ? (
+        {zoneLabels.map((label, i) => {
+          const b = drag && choice === i + 2 ? box(drag) : zones[i + 2];
+          if (!b) return null;
+          const [left, top, width, height] = pixels(b);
+          return (
             <View
               pointerEvents="none"
               key={label}
               style={{
                 position: "absolute",
-                left: size[0] * b[0],
-                top: size[1] * b[1],
-                width: size[0] * b[2],
-                height: size[1] * b[3],
+                left,
+                top,
+                width,
+                height,
                 borderWidth: 2,
-                borderColor: colors[i],
+                borderRadius: 14,
+                borderStyle: "dashed",
+                borderColor: "#FFFFFF",
+                backgroundColor: "#0B3A2D55",
               }}
             >
               <Text
                 style={{
-                  backgroundColor: colors[i],
-                  alignSelf: "flex-start",
-                  fontSize: 11,
-                  color: "#112039",
+                  margin: 8,
+                  fontFamily: font.bold,
+                  fontSize: 13,
+                  color: "#FFFFFF",
                 }}
               >
                 {label}
               </Text>
             </View>
-          ) : null;
+          );
         })}
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          {found.map(
+            (t, i) =>
+              t && (
+                <Lock
+                  key={i}
+                  box={pixels(t.box)}
+                  tint={i ? "#FFFFFF" : color.lime}
+                />
+              ),
+          )}
+        </View>
+      </View>
+      <View
+        pointerEvents="none"
+        accessibilityLiveRegion="polite"
+        style={{
+          position: "absolute",
+          left: 12,
+          bottom: 12,
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingVertical: 9,
+          paddingHorizontal: 14,
+          borderRadius: 20,
+          backgroundColor: color.lime,
+        }}
+      >
+        <Pulse tint={color.ink} still={!searching} />
+        <Text style={{ fontFamily: font.bold, fontSize: 14, color: color.ink }}>
+          {state}
+        </Text>
       </View>
     </View>
   );

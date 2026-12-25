@@ -18,18 +18,22 @@ export class Simulator {
   seq = 0;
   trips = 0;
   last = -1;
-  read(i: number): Sample | undefined {
+  at = 0;
+  /** @param now milliseconds, so test durations follow the real clock */
+  read(i: number, now = this.at + 100): Sample | undefined {
+    const dt = Math.min(0.5, (now - this.at) / 1000);
+    this.at = now;
     if (i === 8) return;
     if (i === 5 && this.last !== 5) this.trips++;
     this.last = i;
     const v = i === 1 ? 0.2 : i === 2 ? -0.2 : 0,
       z = i === 3 ? -45 : i === 4 ? 45 : 0;
-    this.pos += v * 0.1;
-    this.left += Math.round(v * 700 - z * 1.2);
-    this.right -= Math.round(v * 700 + z * 1.2);
+    this.pos += v * dt;
+    this.left += Math.round((v * 7000 - z * 12) * dt);
+    this.right -= Math.round((v * 7000 + z * 12) * dt);
     return {
       seq: ++this.seq,
-      ms: this.seq * 100,
+      ms: Math.round(now),
       angle: i === 5 ? 44 : i === 6 ? 12 : 0,
       point: 0,
       rate: 0,

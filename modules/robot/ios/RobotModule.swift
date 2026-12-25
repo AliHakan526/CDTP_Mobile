@@ -7,7 +7,6 @@ public final class RobotModule: Module {
     Name("RobotCamera")
     View(RobotView.self) {
       Events("onFrame", "onIssue")
-      Prop("regions") { (view: RobotView, key: String) in view.pipeline.select(key) }
       Prop("record") { (view: RobotView, id: String) in view.pipeline.record(id) }
     }
   }
@@ -25,8 +24,8 @@ final class RobotView: ExpoView {
     preview.session = pipeline.session
     preview.videoGravity = .resizeAspectFill
     layer.addSublayer(preview)
-    pipeline.frame = { [weak self] key, tracks in
-      DispatchQueue.main.async { self?.onFrame(["key": key, "tracks": tracks]) }
+    pipeline.frame = { [weak self] markers, focal, time in
+      DispatchQueue.main.async { self?.onFrame(["markers": markers, "focal": focal, "time": time]) }
     }
     pipeline.issue = { [weak self] text in
       DispatchQueue.main.async { self?.onIssue(["message": text]) }
@@ -54,41 +53,23 @@ final class RobotView: ExpoView {
   }
 }
 
-// All capture, motion and recording state stays on this serial queue.
+// All capture, detection and recording state stays on this serial queue.
 final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
   let session = AVCaptureSession()
-  var frame: ((String, [[Double]]) -> Void)?
+  /// Markers as [id, x0, y0 ... x3, y3] in preview fractions, focal length in
+  /// preview widths and the capture time in milliseconds.
+  var frame: (([[Double]], Double, Double) -> Void)?
   var issue: ((String) -> Void)?
   private let queue = DispatchQueue(label: "tr.cdtp.denge.capture", qos: .userInitiated)
-  private let flow = DengeCreate()
   private var aspect = 0.0
-  private var key = ""
-  private var boxes = [Double](repeating: 0, count: 8)
-  private var reset = false
+  private var fieldOfView = 0.0
   private var last = -1.0
   private var requested = ""
   private var writer: AVAssetWriter?
   private var input: AVAssetWriterInput?
 
-  deinit { DengeDestroy(flow) }
-
   func resize(_ ratio: Double) {
     queue.async { self.aspect = ratio }
-  }
-
-  func select(_ value: String) {
-    queue.async {
-      guard self.key != value,
-            let array = try? JSONDecoder().decode([[Double]?].self, from: Data(value.utf8)) else { return }
-      self.key = value
-      self.boxes = [Double](repeating: 0, count: 8)
-      for (i, entry) in array.prefix(2).enumerated() {
-        if let box = entry, box.count == 4, box.allSatisfy({ (0...1).contains($0) }) {
-          self.boxes.replaceSubrange(i*4..<(i*4+4), with: box)
-        }
-      }
-      self.reset = true
-    }
   }
 
   func start() {
@@ -115,6 +96,7 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         output.connection(with: .video)?.videoOrientation = .portrait
         output.setSampleBufferDelegate(self, queue: self.queue)
         self.session.commitConfiguration()
+        self.fieldOfView = Double(device.activeFormat.videoFieldOfView) * .pi / 180
       }
       self.session.startRunning()
     }
@@ -176,20 +158,20 @@ final class CameraPipeline: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     guard let image = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
     let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
     append(sampleBuffer, image, time)
-    guard aspect > 0, boxes[2] > 0 || boxes[6] > 0, time.seconds - last >= 0.049 else { return }
+    guard aspect > 0, time.seconds - last >= 0.049 else { return }
     last = time.seconds
     guard CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess else { return }
     defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
     guard CVPixelBufferGetPlaneCount(image) > 0,
           let pixels = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return }
-    var data = [Double](repeating: 0, count: 18)
-    DengeFrame(flow, pixels.assumingMemoryBound(to: UInt8.self),
-      Int32(CVPixelBufferGetWidthOfPlane(image, 0)), Int32(CVPixelBufferGetHeightOfPlane(image, 0)),
-      Int32(CVPixelBufferGetBytesPerRowOfPlane(image, 0)), aspect, boxes, reset ? 1 : 0, &data)
-    reset = false
-    let tracks: [[Double]] = [0, 9].map { i in
-      data[i + 5] > 0 ? Array(data[i..<(i + 9)]) : []
-    }
-    frame?(key, tracks)
+    let width = CVPixelBufferGetWidthOfPlane(image, 0), height = CVPixelBufferGetHeightOfPlane(image, 0)
+    let capacity = 9
+    var data = [Double](repeating: 0, count: capacity * 9)
+    let count = DengeDetect(pixels.assumingMemoryBound(to: UInt8.self), Int32(width), Int32(height),
+      Int32(CVPixelBufferGetBytesPerRowOfPlane(image, 0)), aspect, &data, Int32(capacity))
+    // The reported angle spans the long side of the frame.
+    let focal = fieldOfView > 0 ? Double(max(width, height)) / 2 / tan(fieldOfView / 2) : 0
+    frame?((0..<Int(count)).map { Array(data[($0 * 9)..<($0 * 9 + 9)]) },
+      focal / min(Double(width), Double(height) * aspect), time.seconds * 1000)
   }
 }

@@ -19,20 +19,43 @@ doğrulama olmadığı için bu denemeler başarılı olarak değerlendirilmez.
 Gerçek BLE ve takip için iPhone'a kurulu bir yerel derleme gerekir. Apple
 imzalama yetkisi ve Xcode olan bir Mac'te `npm ci`, `npx expo prebuild --platform ios`,
 `npx expo run:ios --device` ve sonraki çalıştırmalarda
-`npx expo start --dev-client` kullanın. Mac olmadan EAS alternatifi için yapılandırma
-hazırdır. Bu proje EAS'a yüklenmedi. Telefonun bilgisayardan bağımsız çalışması
-için gömülü JavaScript içeren imzalı Release sürümü gerekir.
-
-modules/robot/ios altında AVFoundation, yerel H.264 kayıt ve C++ Lucas-Kanade
-takibi bulunur. Dikey çekim, merkezden kırpma, iki elle seçilmiş alan, 3 ölçekli
-ileri-geri izleme ve iz kaybı denetimi kullanılır. iPhone üzerinde derleme, kamera
-hizalaması, performans, izinler, kayıt ve BLE henüz doğrulanmadı. Sentetik testi
-çalıştırmak için
+`npx expo start --dev-client` kullanın. Telefonun bilgisayardan bağımsız çalışması
+için TestFlight sürümü kullanılır. Derleme Expo sunucusunda yapılır, bitince
+App Store Connect'e kendiliğinden gönderilir. Build numarası her seferinde artar.
 
 ```bash
-g++ -O2 -std=c++17 tests/flow.cpp modules/robot/ios/DengeFlow.cpp -o /tmp/testflow
-/tmp/testflow
+npx eas-cli@latest build --platform ios --profile production --auto-submit
 ```
+
+modules/robot/ios altında AVFoundation, yerel H.264 kayıt ve C++ ile yazılmış
+ArUco algılayıcısı bulunur. Kamera karesinde yalnızca tanımlı işaretler aranır,
+kimlikleri ve dört köşeleri uygulamaya gönderilir. Ek kütüphane gerekmez. iOS derlemesi
+EAS üzerinde geçti. Gerçek iPhone'da kamera hizalaması, performans, izinler, kayıt ve BLE henüz
+doğrulanmadı. Sentetik testi çalıştırmak için
+
+```bash
+g++ -O2 -std=c++17 tests/markers.cpp modules/robot/ios/DengeMarkers.cpp -o /tmp/testmarkers
+/tmp/testmarkers
+```
+
+## İşaretler
+
+Kamera robotu ve kutuyu üzerlerindeki ArUco işaretlerinden tanır. Baskı dosyası
+[markers/isaretler-A4.pdf](markers/isaretler-A4.pdf). İlk sayfasında yerleşim çizimi
+ve baskı ölçüsünü denetlemek için 100 mm çizgi vardır. Yüzde 100 ölçekle, mat
+kağıda basın. İşaretin çevresindeki beyaz payı kesmeyin ve düz yapıştırın.
+Sözlük DICT_4X4_50. Esas ölçü 80 mm, sığmayan yüzler için 48 mm.
+
+| Yüz  | Kutu | Robot |
+| ---- | ---- | ----- |
+| Üst  | 0    | yok   |
+| Ön   | 1    | 10    |
+| Sağ  | 2    | 11    |
+| Arka | 3    | 12    |
+| Sol  | 4    | 13    |
+
+Kimlikler src/markers.ts içinde tanımlıdır. PDF'i yeniden üretmek için
+`python3 markers/generate.py` kullanılır.
 
 ## Android için alternatif kurulum
 
@@ -65,7 +88,7 @@ Android projesi app.json ve modules/robot üzerinden üretilir. Web desteklenmez
 npx tsc --noEmit
 npx expo lint
 npm test
-npm run test:firmware # Üst dizindeki taslak, yedek ve g++ gerekir
+npm run test:firmware # g++ gerekir. Üst dizinde yedek yoksa karşılaştırma atlanır
 npx expo export --platform android
 (cd android && ./gradlew app:assembleDebug -PreactNativeArchitectures=arm64-v8a)
 ```
@@ -78,14 +101,15 @@ npx expo export --platform android
 2. Ayarlar → tekerlek açıklığı, pozitif dönüş yönü ve resmi kabul eşiklerini
    girin. Dönüşte sol pozitif kabul edilir. Dönüş için ölçülmüş açıklık veya
    doğrulanmış işaret gerekir. Bilinmeyen değerleri boş bırakın.
-3. Testler → mod → kamera izni. Telefonu dik ve sabit tutun. Robot dengede ve
-   dururken çerçeveyi sürükleyin. Kayıttan önce yeniden çizilebilir. Görevde
-   robot, kutu, hedef ve istasyonu ayrı seçin. Kutu kutucuğu yalnızca yükü
-   kapsamalı. Testi Başlat'a basın. Hareketi eldivenle verin.
+3. Testler → mod → kamera izni. Telefonu dik ve sabit tutun. İşaretli robot
+   görüntüye girince çerçeve kendiliğinden çıkar ve Robot izleniyor yazar.
+   Robot dengede ve dururken Testi başlat'a basın. Bütünleşik Görev'de önce
+   Hedef ve İstasyon bölgelerini görüntüde sürükleyerek çizin. Hareketi
+   eldivenle verin.
 4. Denge ve şarj süre sonunda biter. Yönlendirmede her eylemi ayrı deneyin.
    Dur testi için önce hareket edip sonra durun. Görevde hedefte 5 sn kalıp
-   istasyona gidin. Testi Bitir ile raporu açın. Kesilen takibi düzeltmek için
-   denemeyi bitirip yeniden çerçeveleyin. Geçmiş yerel olarak saklanır.
+   istasyona gidin. Testi bitir ile raporu açın. İşaret kısa süre kapanıp
+   yeniden görünürse takip kendiliğinden sürer. Geçmiş yerel olarak saklanır.
 5. Geliştirme sürümünde Ayarlar → Geliştirici simülasyonu açıkça etkinleştirilir.
    Yalnızca telemetriyi değiştirir. Gerçek kamera gerekir. Simülasyon kayıtları
    etiketlidir. Gerçek test öncesi kapatıp yeniden bağlanın.
@@ -102,16 +126,18 @@ npx expo export --platform android
   Görsel yön görüntü düzlemindedir. Ölçek ve kamera pozu bilinmediği için
   metre veya fiziksel yön açısına karıştırılmaz. Görüntü hareketi bağımsız
   doğrulama sağlar. Yanal dönüşü kamera her açıdan göremez.
-- Android CameraX 1.5.1 önizleme, kayıt ve analizde ortak kırpma alanı kullanır.
-  OpenCV 4.11.0 yerel gri görüntüde köşeler ve piramitli Lucas-Kanade akışıyla
-  kullanıcı seçimini izler. En uzun kenar en çok 640 piksel, hedef üst sınır
-  20 kare/sn. Otomatik nesne tanıma yoktur. Doku kaybı, örtülme, zemin
-  özellikleri, yansıma, hareket bulanıklığı ve perspektif sapma yapabilir.
-  Devrilme için görüntü dönüşü, kenar dağılımı, kutu oranı ve üst-alt kayma
-  süreyle değerlendirilir. 48° ve 800 ms başlangıç değerleri sahada ayarlanmalıdır.
-  Kutu ilişkisi iki seçim arasındaki göreli mesafeden tahmin edilir.
-- Şarj ve pil bu firmware ile bilinmiyor. Şarj ve görev geçemez. Otomatik
-  karar uygulamadan değiştirilemez. Dosyalar imzalı değildir.
+- Otomatik takip yalnızca özel iOS uygulamasında vardır. Android'de kamera ve
+  kayıt çalışır, takip olmadığı için testler Eksik veri ile biter. Android
+  modülündeki eski Lucas-Kanade kodu kullanılmıyor.
+- Eğilme, işaretin dört köşesinden hesaplanan duruşun başlangıçtaki dik duruşla
+  arasındaki açıdır. Dönüş, yüz değişimi veya işaretin kaybolması tek başına
+  devrilme sayılmaz. 48° ve 800 ms başlangıç değerleri ile kutunun ayrılma
+  sınırları (src/engine.ts) gerçek robotla ayarlanmalıdır. Örtülme, yansıma ve
+  hareket bulanıklığı takibi kesebilir.
+- Firmware pil alanında şimdilik sabit 100 gönderir, şarj olup olmadığını
+  göndermez. Uygulama bu yüzden Şarj kartında Bilgi yok yazar. Şarj ve görev
+  testleri şarj bilgisi gelene kadar geçemez. Pil yüzdesi yalnızca şarj olurken
+  gösterilir. Otomatik karar uygulamadan değiştirilemez. Dosyalar imzalı değildir.
 - Telefonun uygulama dizininde run-<başlangıç>.json ve varsa <başlangıç>.mp4
   saklanır. Ses kaydedilmez. Eşzamanlı kayıt desteklenmezse ölçüm kaydı kullanılır.
   Rapor test sonunda yazılır. Uygulama zorla kapatılırsa yarım test kaybolabilir.

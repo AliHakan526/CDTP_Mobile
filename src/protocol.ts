@@ -57,7 +57,7 @@ export class Decoder {
       command,
       mode,
       motion: mode === 2 && !!(flags & 2),
-      battery: flags & 4 ? pct : null,
+      battery: pct <= 100 ? pct : null, // 255: gönderilmiyor
       charge: flags & 8 ? !!(flags & 16) : null,
       trips: d.getUint16(44, true),
       starts: d.getUint16(46, true),

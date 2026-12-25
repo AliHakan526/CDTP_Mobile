@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "expo-router/entry",
   "dependencies": {
+    "@expo-google-fonts/onest": "^0.4.2",
     "@expo/ui": "~58.2.0",
     "base64-js": "^1.5.1",
     "eslint": "^9.39.5",
@@ -24,7 +25,6 @@
     "expo-system-ui": "~58.0.7",
     "expo-video": "~58.0.14",
     "expo-web-browser": "~58.1.0",
-    "lucide-react-native": "^1.95.0",
     "prettier": "^3.10.3",
     "react": "19.3.0",
     "react-dom": "19.3.0",

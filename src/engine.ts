@@ -1,4 +1,5 @@
 import type { Sample } from "./protocol";
+import { lean, turned, upright, type Track, type Vec } from "./markers.ts";
 export const names = [
   "Statik Denge",
   "Robot Yönlendirmesi",
@@ -20,17 +21,17 @@ export type Config = typeof defaults;
 export type Box = number[];
 export const metres = (ticks: number) => (ticks * Math.PI * 0.06) / 1320;
 export const wrap = (a: number) => (((a % 360) + 540) % 360) - 180;
-const x = (b: Box) => b[0] + b[2] / 2,
-  y = (b: Box) => b[1] + b[3] / 2;
-function inside(b: Box, r?: Box | null) {
-  return (
-    !!r &&
-    x(b) >= r[0] &&
-    x(b) <= r[0] + r[2] &&
-    y(b) >= r[1] &&
-    y(b) <= r[1] + r[3]
-  );
+function inside({ at: [x, y] }: Track, r?: Box | null) {
+  return !!r && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3];
 }
+const clock = (t: number) => (t / 1000).toFixed(1).replace(".", ",") + " sn · ";
+/** Motion blur hides a printed marker for a few frames. Shorter gaps are not a loss. */
+const blink = 500;
+/** How far the box may shift against the robot, in marker sides. */
+const slip = 1.2,
+  // Another face sits elsewhere on the body, so the first look at it gets more room.
+  slipFace = 2,
+  reach = 6;
 export class Odom {
   distance = 0;
   signed = 0;
@@ -86,8 +87,8 @@ export class Trial {
   rows: {
     t: number;
     s?: Sample;
-    b?: Box;
-    box?: Box;
+    b?: Track;
+    box?: Track;
     distance: number | null;
     heading: number | null;
     visual: string;
@@ -103,9 +104,15 @@ export class Trial {
   lastVisual = -1;
   visual = "Bilinmiyor";
   direction = "—";
-  previous?: Box;
-  base?: Box;
-  boxBase?: number;
+  previous?: Track;
+  /** First sight of every face, so a face change is not read as movement. */
+  faces = new Map<number, Track>();
+  upright?: Vec;
+  /** Box position against the robot for every pair of visible faces. */
+  offsets = new Map<string, number[]>();
+  offset?: number[];
+  boxAt = 0;
+  apartSince = -1;
   tiltSince = -1;
   targetSince = -1;
   target = false;
@@ -116,7 +123,7 @@ export class Trial {
   moved = false;
   turned = false;
   seenMoving = false;
-  final?: Box;
+  final?: Track;
   charge: boolean | null = null;
   constructor(
     public mode: number,
@@ -128,8 +135,7 @@ export class Trial {
   ) {}
   note(text: string, fail = false) {
     const set = fail ? this.failures : this.gaps;
-    if (!set.has(text))
-      this.events.push((this.elapsed / 1000).toFixed(1) + " sn · " + text);
+    if (!set.has(text)) this.events.push(clock(this.elapsed) + text);
     set.add(text);
   }
   sample(s: Sample, t: number) {
@@ -144,7 +150,7 @@ export class Trial {
       if (dt > 500) this.note("Ölçüm aralığı çok uzun");
     }
     if (this.interrupted) {
-      this.events.push((t / 1000).toFixed(1) + " sn · Bağlantı geri geldi");
+      this.events.push(clock(t) + "Bağlantı geri geldi");
       this.interrupted = false;
     }
     if (s.motion) this.motionSamples++;
@@ -184,14 +190,15 @@ export class Trial {
       }
     }
   }
-  frame(b: Box | undefined, box: Box | undefined, t: number) {
+  frame(b: Track | undefined, box: Track | undefined, t: number) {
     this.elapsed = t;
     if (this.lastFrameAt >= 0 && t - this.lastFrameAt > 600) {
       this.tiltSince = -1;
       this.note("Görüntü kesildi");
     }
     this.lastFrameAt = t;
-    if (!b?.length || b[5] < 0.32) {
+    if (!b) {
+      if (t - this.lastVisual <= blink) return;
       this.visual = "Takip kayıp";
       this.lost = true;
       this.previous = undefined;
@@ -202,19 +209,15 @@ export class Trial {
       return;
     }
     if (this.lost) {
-      this.events.push((t / 1000).toFixed(1) + " sn · Takip geri geldi");
+      this.events.push(clock(t) + "Takip geri geldi");
       this.lost = false;
     }
     this.final = b;
     this.lastVisual = t;
-    this.base ??= b;
-    const a = Math.abs(wrap(b[4] - this.base[4]));
-    const shape =
-      Math.abs(b[7] - this.base[7]) > 0.12 ||
-      Math.abs(b[6] - this.base[6]) > 0.14 ||
-      (b[8] > 0 && this.base[8] > 0 && Math.abs(b[8] / this.base[8] - 1) > 0.3);
+    this.upright ??= upright(b);
+    const a = lean(b, this.upright);
     const was = this.visual;
-    if (a >= this.config.fall && shape) {
+    if (a >= this.config.fall) {
       if (this.tiltSince < 0) this.tiltSince = t;
       this.visual =
         t - this.tiltSince >= this.config.persist
@@ -230,9 +233,10 @@ export class Trial {
             ? "Toparlanıyor"
             : "Dik";
     }
+    if (this.previous && this.previous.id !== b.id) this.previous = undefined;
     if (this.previous && t - this.lastDirectionAt >= 200) {
-      const dx = x(b) - x(this.previous),
-        dy = y(b) - y(this.previous);
+      const dx = b.at[0] - this.previous.at[0],
+        dy = b.at[1] - this.previous.at[1];
       const motion = Math.hypot(dx, dy) > 0.006;
       this.direction = motion
         ? Math.abs(dx) > Math.abs(dy)
@@ -248,22 +252,29 @@ export class Trial {
       this.previous = b;
       this.lastDirectionAt = t;
     }
-    this.moved ||= Math.hypot(x(b) - x(this.base), y(b) - y(this.base)) > 0.025;
-    this.turned ||= a > 5 || Math.abs(b[7] - this.base[7]) > 0.08;
+    const first = this.faces.get(b.id) ?? b;
+    this.turned ||= this.faces.size > 0 && first === b;
+    this.faces.set(b.id, first);
+    this.moved ||=
+      Math.hypot(b.at[0] - first.at[0], b.at[1] - first.at[1]) > 0.025;
+    this.turned ||= turned(b, first) > 20;
     if (this.mode !== 3) return;
-    if (!box?.length) {
-      this.note("Kutu izlenemedi");
+    if (!box) {
+      if (t - this.boxAt > blink) this.note("Kutu izlenemedi");
       return;
     }
     this.sawBox = true;
-    const separation = Math.hypot(
-      (x(box) - x(b)) / b[2],
-      (y(box) - y(b)) / b[3],
-    );
-    this.boxBase ??= separation;
-    this.carried =
-      separation < 0.9 && Math.abs(separation - this.boxBase) < 0.36;
-    if (!this.carried) this.note("Kutu robottan ayrıldı", true);
+    this.boxAt = t;
+    if (this.holds(b, box)) {
+      this.carried = true;
+      this.apartSince = -1;
+    } else {
+      if (this.apartSince < 0) this.apartSince = t;
+      if (t - this.apartSince >= 300) {
+        this.carried = false;
+        this.note("Kutu robottan ayrıldı", true);
+      }
+    }
     if (!this.target) {
       if (!inside(b, this.zones[2])) this.targetSince = -1;
       else if (this.targetSince < 0) this.targetSince = t;
@@ -273,7 +284,7 @@ export class Trial {
         this.odo.distance > this.config.noise
       ) {
         this.target = true;
-        this.events.push("Hedefte 5 saniye tamamlandı");
+        this.events.push(clock(t) + "Hedefte 5 saniye tamamlandı");
       }
     } else if (
       !this.station &&
@@ -284,13 +295,31 @@ export class Trial {
       this.stationTime = t;
     }
   }
-  tick(t: number, s?: Sample, b?: Box, box?: Box) {
+  /** Whether the box still sits where it was first seen on the robot. */
+  holds(b: Track, box: Track) {
+    const side = (b.side + box.side) / 2;
+    const now = [0, 1].map((i) => (box.pos[i] - b.pos[i]) / side);
+    const from = (o: number[]) => Math.hypot(now[0] - o[0], now[1] - o[1]);
+    const key = b.id + ":" + box.id;
+    const known = this.offsets.get(key);
+    const fits = known
+      ? from(known) < slip
+      : this.offset
+        ? from(this.offset) < slipFace
+        : from([0, 0]) < reach;
+    if (fits) {
+      if (!known) this.offsets.set(key, now);
+      this.offset = now;
+    }
+    return fits;
+  }
+  tick(t: number, s?: Sample, b?: Track, box?: Track) {
     this.elapsed = t;
     if (!s || t - this.lastAt > 2000) {
       this.note("Bağlantı kesildi");
       this.interrupted = true;
     }
-    if (!b?.length || t - this.lastVisual > 600) {
+    if (t - this.lastVisual > 600) {
       this.note("Görüntü kesildi");
       this.visual = "Takip kayıp";
       this.tiltSince = -1;
@@ -318,7 +347,7 @@ export class Trial {
   finish() {
     const { mode, action, elapsed: t, config: c, odo: o } = this;
     if (!this.first || t - this.lastAt > 500) this.note("Güncel ölçüm yok");
-    if (!this.base || t - this.lastVisual > 600) this.note("Görüntü yok");
+    if (!this.upright || t - this.lastVisual > 600) this.note("Görüntü yok");
     if (this.visual === "Olası devrilme") this.note("Duruş kesinleştirilemedi");
     if (this.first && Math.abs(this.first.angle - this.first.point) >= 25)
       this.note("Başlangıç dengesi doğrulanamadı");

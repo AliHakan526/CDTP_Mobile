@@ -17,6 +17,7 @@ export function GoCamera({
   useEffect(() => {
     const view = camera.current;
     if (!record || !ready || !view) return;
+    let running = true;
     const finish = async () => {
       try {
         const clip = await view.recordAsync();
@@ -24,11 +25,14 @@ export function GoCamera({
         new File(clip.uri).move(movie(Number(record)));
       } catch {
         onIssue("Video kaydedilemedi");
+      } finally {
+        running = false;
       }
     };
     void finish();
     return () => {
-      view.stopRecording();
+      // Stopping a recording that never started is an error of its own.
+      if (running) view.stopRecording();
     };
   }, [record, ready, onIssue]);
   return (

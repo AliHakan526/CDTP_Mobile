@@ -7,14 +7,13 @@ import assert from "node:assert/strict";
 import { Decoder } from "../src/protocol.ts";
 
 const sketch = fs.readFileSync(
-  new URL("../../15_denge_eldiven.ino", import.meta.url),
+  new URL("../firmware/15_denge_eldiven/15_denge_eldiven.ino", import.meta.url),
   "utf8",
 );
-test("firmware only adds marked blocks", () => {
-  const original = fs.readFileSync(
-    new URL("../../backup/15_denge_eldiven.ino", import.meta.url),
-    "utf8",
-  );
+const backup = new URL("../../backup/15_denge_eldiven.ino", import.meta.url);
+const skip = !fs.existsSync(backup) && "Telemetrisiz yedek bu depoda yok";
+test("firmware only adds marked blocks", { skip }, () => {
+  const original = fs.readFileSync(backup, "utf8");
   assert.equal(
     sketch.replace(
       /^\/\/ =+ MOBILE TELEMETRY BEGIN =+\n[\s\S]*?^\/\/ =+ MOBILE TELEMETRY END =+\n/gm,
@@ -81,7 +80,7 @@ test("production snapshot routine and phone decoder agree", () => {
       command: 2,
       mode: 2,
       motion: true,
-      battery: null,
+      battery: 100,
       charge: null,
       trips: 9,
       starts: 55,
